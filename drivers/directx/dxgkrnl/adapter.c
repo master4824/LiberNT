@@ -19452,6 +19452,43 @@ DxgkpAddDeviceRegistered(
     InterlockedExchange(&Adapter->MiniportCallbacksValid, 1);
 
     if (!MpCtx->UseDodLayout &&
+        MpCtx->InitData.s.DxgkDdiLinkDevice != NULL)
+    {
+        LINKED_DEVICE LinkedDevice;
+        NTSTATUS LinkStatus;
+
+        RtlZeroMemory(&LinkedDevice, sizeof(LinkedDevice));
+        LinkStatus = MpCtx->InitData.s.DxgkDdiLinkDevice(
+                         PhysicalDeviceObject,
+                         Adapter->MiniportDeviceContext,
+                         &LinkedDevice);
+        DXGKRNL_WARN("DxgkpAddDevice: DxgkDdiLinkDevice -> 0x%08lX chain=%lu links=%lu lead=%u\n",
+                     LinkStatus,
+                     LinkedDevice.ChainUid,
+                     LinkedDevice.NumberOfLinksInChain,
+                     (UINT)LinkedDevice.LeadLink);
+        if (!NT_SUCCESS(LinkStatus))
+        {
+            (VOID)KeWaitForSingleObject(&Adapter->MiniportCallbackMutex, Executive, KernelMode, FALSE, NULL);
+            MiniportDeviceContext = Adapter->MiniportDeviceContext;
+            InterlockedExchange(&Adapter->MiniportCallbacksValid, 0);
+            Adapter->MiniportDeviceContext = NULL;
+            (VOID)DxgkpRemoveMiniportDevice(Adapter, MiniportDeviceContext);
+            if (InterlockedCompareExchange(&Adapter->ReverseCallbackRundownStarted, 1, 0) == 0)
+                ExWaitForRundownProtectionRelease(&Adapter->ReverseCallbackRundownRef);
+            KeReleaseMutex(&Adapter->MiniportCallbackMutex, FALSE);
+            DxgkpReleaseMapMemory(Adapter);
+            Mms2Status = DxgkpMms2DestroyAdministrativeAdapter(Adapter);
+            if (!NT_SUCCESS(Mms2Status))
+                DxgkpBugCheckMms2Lifecycle(Adapter, Mms2Status, DXGKP_MMS2_FAILURE_ADD_ROLLBACK);
+            DxgkpReleasePciBusInterface(Adapter);
+            DxgkpFreeAdapterRegistryPath(Adapter);
+            IoDeleteDevice(Fdo);
+            return LinkStatus;
+        }
+    }
+    
+    if (!MpCtx->UseDodLayout &&
         DxgkCapsCoreInterfaceVersionAtLeast(MpCtx->InitData.s.Version, DXGK_CAPS_CORE_LEVEL_WDDM_2_2) &&
         MpCtx->InitData.s.DxgkDdiExchangePreStartInfo != NULL)
     {
