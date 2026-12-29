@@ -11,7 +11,7 @@ jobs:
     - name: Source checkout
       uses: actions/checkout@v6
 
-    - name: Auto-patch vidmm.c for WDDM 1.x DriverCaps check
+    - name: Auto-patch vidmm.c and gpuva.c for WDDM 1.x DriverCaps check
       run: |
         python3 - <<'PY'
         p = "drivers/directx/dxgkrnl/vidmm.c"
@@ -52,7 +52,41 @@ jobs:
         )
         s = s.replace(old, new, 1)
         open(p, "w", encoding="utf-8").write(s)
-        print("vidmm.c patched successfully")
+
+        g = "drivers/directx/dxgkrnl/gpuva.c"
+        gs = open(g, "r", encoding="utf-8").read()
+        g_old = (
+            "static BOOLEAN\n"
+            "DxgkpGpuVaProcessDdiTableAvailable(\n"
+            "    _In_ PDXGKRNL_ADAPTER Adapter)\n"
+            "{\n"
+            "    return Adapter != NULL &&\n"
+            "           Adapter->MiniportContext != NULL &&\n"
+            "           !Adapter->MiniportContext->UseDodLayout &&\n"
+            "           DxgkCapsCoreInterfaceVersionAtLeast(\n"
+            "               Adapter->MiniportContext->InitData.s.Version,\n"
+            "               DXGK_CAPS_CORE_LEVEL_WDDM_2_0);\n"
+            "}"
+        )
+        assert g_old in gs, "g_old not found"
+        g_new = (
+            "static BOOLEAN\n"
+            "DxgkpGpuVaProcessDdiTableAvailable(\n"
+            "    _In_ PDXGKRNL_ADAPTER Adapter)\n"
+            "{\n"
+            "    return Adapter != NULL &&\n"
+            "           Adapter->MiniportContext != NULL &&\n"
+            "           !Adapter->MiniportContext->UseDodLayout &&\n"
+            "           DxgkCapsCoreInterfaceVersionAtLeast(\n"
+            "               Adapter->MiniportContext->InitData.s.Version,\n"
+            "               DXGK_CAPS_CORE_LEVEL_WDDM_2_0) &&\n"
+            "           (Adapter->DriverCapsWddmVersion == 0 ||\n"
+            "            Adapter->DriverCapsWddmVersion >= DXGKDDI_WDDMv2);\n"
+            "}"
+        )
+        gs = gs.replace(g_old, g_new, 1)
+        open(g, "w", encoding="utf-8").write(gs)
+        print("vidmm.c and gpuva.c patched successfully")
         PY
 
     - name: Install host build tools
