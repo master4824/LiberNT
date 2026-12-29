@@ -1,11 +1,11 @@
-name: Build explorer_apitest
+name: Build dxgkrnl
 on:
   push:
     branches: [fix-start-search-settings]
   workflow_dispatch:
 
 jobs:
-  build-apitest:
+  build-dxgkrnl:
     runs-on: ubuntu-24.04
     steps:
     - name: Source checkout
@@ -37,9 +37,9 @@ jobs:
       uses: actions/cache/restore@v5
       with:
         path: ccache
-        key: ccache-clang-amd64-generic-${{github.run_id}}-${{github.run_attempt}}
+        key: ccache-release-clang-amd64-generic-${{github.run_id}}-${{github.run_attempt}}
         restore-keys: |
-          ccache-clang-amd64-generic-
+          ccache-release-clang-amd64-generic-
 
     - name: Set ccache settings
       run: |
@@ -54,16 +54,16 @@ jobs:
         GITHUB_TOKEN: ${{ github.token }}
       run: |
         . "$HOME/.local/opt/rosbe/rosbe-env.sh"
-        ./configure.sh --clang -a amd64 -DREACTOS_TARGET_NT=0xA00 -DENABLE_CCACHE=1 -DENABLE_ROSTESTS=1
+        ./configure.sh --release --clang -DBOOTLOADER_WIM_RAMDISK=ON -DENABLE_LNTWEB=ON -DBOOTLOADER_DEBUG_PORT=FILE -DENABLE_RDPSERVER=ON -DRDPSERVER_FROM_SOURCE=ON -a amd64 -DREACTOS_TARGET_NT=0xA00 -DENABLE_CCACHE=1
 
-    - name: Build explorer_apitest
+    - name: Build dxgkrnl
       run: |
         . "$HOME/.local/opt/rosbe/rosbe-env.sh"
-        ninja -C output-Clang-amd64-debug explorer_apitest
+        ninja -C output-Clang-amd64-release dxgkrnl
 
-    - name: Upload explorer_apitest.exe
+    - name: Upload dxgkrnl.sys
       uses: actions/upload-artifact@v7
       with:
-        name: explorer_apitest
-        path: output-Clang-amd64-debug/**/explorer_apitest.exe
+        name: dxgkrnl-linkdevice-release
+        path: output-Clang-amd64-release/**/dxgkrnl.sys
         if-no-files-found: error
