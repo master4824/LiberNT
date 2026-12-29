@@ -11,6 +11,63 @@ jobs:
     - name: Source checkout
       uses: actions/checkout@v6
 
+    - name: Auto-patch vidmm.c for WDDM 1.x DriverCaps check
+      run: |
+        python3 - <<'PY'
+        p = "drivers/directx/dxgkrnl/vidmm.c"
+        s = open(p, "r", encoding="utf-8").read()
+
+        proto_anchor = "NTSTATUS\nDxgkVidMmInitializeAdapter(\n    _In_ PDXGKRNL_ADAPTER Adapter)"
+        assert proto_anchor in s, "proto_anchor not found"
+        s = s.replace(
+            proto_anchor,
+            "NTSTATUS\nDxgkpQueryDriverCaps(\n    _In_ PDXGKRNL_ADAPTER Adapter,\n    _Out_writes_bytes_(DXGKP_DRIVERCAPS_QUERY_SIZE) PDXGK_DRIVERCAPS Caps);\n\n" + proto_anchor,
+            1
+        )
+
+        var_anchor = "    NTSTATUS                        Status;"
+        assert var_anchor in s, "var_anchor not found"
+        s = s.replace(var_anchor, var_anchor + "\n    ULONG                           WddmVersion = 0;", 1)
+
+        old_seg = """    UsingSeg4 = DxgkCapsCoreInterfaceVersionAtLeast(
+        Adapter->MiniportContext->InitData.s.Version,
+        DXGK_CAPS_CORE_LEVEL_WDDM_2_0);
+    UsingSeg3 = !UsingSeg4 &&
+                DxgkCapsCoreInterfaceVersionAtLeast(
+                    Adapter->MiniportContext->InitData.s.Version,
+                    DXGK_CAPS_CORE_LEVEL_WDDM_1_2);"""
+        assert old_seg in s, "old_seg not found"
+
+        new_seg = """    {
+        PDXGK_DRIVERCAPS Caps;
+
+        Caps = ExAllocatePoolWithTag(NonPagedPool, DXGKP_DRIVERCAPS_QUERY_SIZE, TAG_VIDMM_SEGMENT);
+        if (Caps != NULL)
+        {
+            if (NT_SUCCESS(DxgkpQueryDriverCaps(Adapter, Caps)))
+                WddmVersion = Caps->WDDMVersion;
+            ExFreePoolWithTag(Caps, TAG_VIDMM_SEGMENT);
+        }
+    }
+
+    UsingSeg4 = DxgkCapsCoreInterfaceVersionAtLeast(
+                    Adapter->MiniportContext->InitData.s.Version,
+                    DXGK_CAPS_CORE_LEVEL_WDDM_2_0) &&
+                (WddmVersion == 0 || WddmVersion >= DXGKDDI_WDDMv2);
+    UsingSeg3 = !UsingSeg4 &&
+                DxgkCapsCoreInterfaceVersionAtLeast(
+                    Adapter->MiniportContext->InitData.s.Version,
+                    DXGK_CAPS_CORE_LEVEL_WDDM_1_2) &&
+                (WddmVersion == 0 || WddmVersion >= 0x1200);
+
+    DXGKRNL_WARN("VidMm: InitVersion=0x%X DriverCapsWddmVersion=0x%X UsingSeg4=%u UsingSeg3=%u\\n",
+                 Adapter->MiniportContext->InitData.s.Version, WddmVersion, (UINT)UsingSeg4, (UINT)UsingSeg3);"""
+
+        s = s.replace(old_seg, new_seg, 1)
+        open(p, "w", encoding="utf-8").write(s)
+        print("vidmm.c patched successfully")
+        PY
+
     - name: Install host build tools
       run: |
         sudo grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null | xargs -r sudo rm -f
