@@ -114,6 +114,8 @@ jobs:
         assert pr_ring_anchor in ps, "pr_ring_anchor not found"
         pr_ring = (
             "typedef struct _DXGKP_PRESENT_RING_ENTRY {\n"
+            "    ULONG Valid;\n"
+            "    ULONG Cdd;\n"
             "    ULONG64 PresentId;\n"
             "    ULONG Fence;\n"
             "    ULONG Node;\n"
@@ -138,9 +140,9 @@ jobs:
             "    for (i = 0; i < 16; ++i)\n"
             "    {\n"
             "        DXGKP_PRESENT_RING_ENTRY *E = &g_PresentRing[(End - 16 + i) & 15];\n"
-            "        if (E->PresentId == 0) continue;\n"
-            "        DXGKRNL_ERR(\"TDR   P#%I64u fence=%lu node=%lu type=%lu bytes=%lu patches=%lu dma=%lu:0x%I64x src=%lu:0x%I64x dst=%lu:0x%I64x st=0x%08lx\\n\",\n"
-            "                    E->PresentId, E->Fence, E->Node, E->Type, E->Bytes, E->Patches,\n"
+            "        if (!E->Valid) continue;\n"
+            "        DXGKRNL_ERR(\"TDR   cdd=%lu P#%I64u fence=%lu node=%lu type=%lu bytes=%lu patches=%lu dma=%lu:0x%I64x src=%lu:0x%I64x dst=%lu:0x%I64x st=0x%08lx\\n\",\n"
+            "                    E->Cdd, E->PresentId, E->Fence, E->Node, E->Type, E->Bytes, E->Patches,\n"
             "                    E->DmaSeg, E->DmaAddr, E->SrcSeg, E->SrcAddr, E->DstSeg, E->DstAddr, E->Status);\n"
             "    }\n"
             "}\n\n"
@@ -176,8 +178,10 @@ jobs:
         pr_done_new = (
             pr_done_old
             + "\n        {\n"
-            "            LONG Slot = (InterlockedIncrement(&g_PresentRingSeq) - 1) & 15;\n"
-            "            DXGKP_PRESENT_RING_ENTRY *E = &g_PresentRing[Slot];\n"
+            "            LONG Seq = InterlockedIncrement(&g_PresentRingSeq);\n"
+            "            DXGKP_PRESENT_RING_ENTRY *E = &g_PresentRing[(Seq - 1) & 15];\n"
+            "            E->Valid = 1;\n"
+            "            E->Cdd = (ULONG)Entry->CddPresent;\n"
             "            E->PresentId = Entry->PresentId;\n"
             "            E->Fence = SubmissionFenceId;\n"
             "            E->Node = PresentNode;\n"
@@ -191,6 +195,8 @@ jobs:
             "            E->DstSeg = Entry->DestinationAllocation != NULL ? Entry->DestinationAllocation->SegmentId : 0;\n"
             "            E->DstAddr = Entry->DestinationAllocation != NULL ? (ULONGLONG)Entry->DestinationAllocation->PhysicalAddress.QuadPart : 0;\n"
             "            E->Status = Status;\n"
+            "            if (Seq <= 16)\n"
+            "                DXGKRNL_WARN(\"PRES#%ld: cdd=%lu P#%I64u fence=%lu node=%lu type=%lu bytes=%lu patches=%lu dma=%lu:0x%I64x src=%lu:0x%I64x dst=%lu:0x%I64x st=0x%08lx\\n\", Seq, E->Cdd, E->PresentId, E->Fence, E->Node, E->Type, E->Bytes, E->Patches, E->DmaSeg, E->DmaAddr, E->SrcSeg, E->SrcAddr, E->DstSeg, E->DstAddr, E->Status);\n"
             "        }"
         )
         ps = ps.replace(pr_done_old, pr_done_new, 1)
@@ -241,6 +247,24 @@ jobs:
         a_old4 = "    VidSchDumpEngineDiagnostics(Adapter, FALSE);\n    DxgkGpuVaDumpRecentEvents();"
         assert a_old4 in ads, "a_old4 not found"
         ads = ads.replace(a_old4, a_old4 + "\n    DxgkpDumpRecentPresents();", 1)
+
+        a_old5 = (
+            "    if (DXGK_CB_FULL(Adapter, DxgkDdiResetFromTimeout) != NULL)\n"
+            "    {\n"
+            "        Status = DXGK_CB_FULL(Adapter, DxgkDdiResetFromTimeout)(Adapter->MiniportDeviceContext);\n"
+            "\n"
+            "    }"
+        )
+        assert a_old5 in ads, "a_old5 not found"
+        a_new5 = (
+            "    if (DXGK_CB_FULL(Adapter, DxgkDdiResetFromTimeout) != NULL)\n"
+            "    {\n"
+            "        DXGKRNL_WARN(\"TDR: calling ResetFromTimeout\\n\");\n"
+            "        Status = DXGK_CB_FULL(Adapter, DxgkDdiResetFromTimeout)(Adapter->MiniportDeviceContext);\n"
+            "        DXGKRNL_WARN(\"TDR: ResetFromTimeout -> 0x%08lX\\n\", Status);\n"
+            "    }"
+        )
+        ads = ads.replace(a_old5, a_new5, 1)
 
         open(ad, "w", encoding="utf-8").write(ads)
         print("vidmm.c, gpuva.c, present.c and adapter.c patched successfully")
