@@ -110,6 +110,21 @@ jobs:
         )
         ps = ps.replace(p_old, p_new, 1)
 
+        p_flush_old = (
+            "        if (Entry->SourceIsSharedShadow)\n"
+            "        {\n"
+            "            static LONG VisibilityDmaCount;\n"
+            "            if (InterlockedIncrement(&VisibilityDmaCount) <= 3)\n"
+            "                DxgkpVidMmFlushCpuCache(DmaBuffer->VirtualAddress, DmaBytesUsed);\n"
+            "        }"
+        )
+        assert p_flush_old in ps, "p_flush_old not found"
+        p_flush_new = (
+            "        if (DmaBytesUsed != 0 && DmaBuffer->VirtualAddress != NULL)\n"
+            "            DxgkpVidMmFlushCpuCache(DmaBuffer->VirtualAddress, DmaBytesUsed);"
+        )
+        ps = ps.replace(p_flush_old, p_flush_new, 1)
+
         pr_ring_anchor = "static NTSTATUS\nDxgkpExecuteFullPresentMeasured("
         assert pr_ring_anchor in ps, "pr_ring_anchor not found"
         pr_ring = (
@@ -204,6 +219,50 @@ jobs:
 
         ad = "drivers/directx/dxgkrnl/adapter.c"
         ads = open(ad, "r", encoding="utf-8").read()
+
+        a_clflush_old = (
+            "VOID\n"
+            "NTAPI\n"
+            "DxgkFlushDescribedDmaBuffer(\n"
+            "    _In_opt_ PMDL Mdl)\n"
+            "{\n"
+            "    if (Mdl == NULL)\n"
+            "        return;\n"
+            "    KeFlushIoBuffers(Mdl, FALSE, TRUE);\n"
+            "    IoFreeMdl(Mdl);\n"
+            "    KeMemoryBarrier();\n"
+            "}"
+        )
+        assert a_clflush_old in ads, "a_clflush_old not found"
+        a_clflush_new = (
+            "VOID\n"
+            "NTAPI\n"
+            "DxgkFlushDescribedDmaBuffer(\n"
+            "    _In_opt_ PMDL Mdl)\n"
+            "{\n"
+            "    if (Mdl == NULL)\n"
+            "        return;\n"
+            "#if defined(_M_AMD64) && (defined(__clang__) || defined(__GNUC__))\n"
+            "    {\n"
+            "        PUCHAR Start = (PUCHAR)MmGetMdlVirtualAddress(Mdl);\n"
+            "        ULONG Count = MmGetMdlByteCount(Mdl);\n"
+            "        if (Start != NULL && Count != 0)\n"
+            "        {\n"
+            "            ULONG Offset;\n"
+            "            for (Offset = 0; Offset < Count; Offset += 64)\n"
+            "                __asm__ __volatile__(\"clflush (%0)\" : : \"r\"(Start + Offset) : \"memory\");\n"
+            "            __asm__ __volatile__(\"clflush (%0)\" : : \"r\"(Start + Count - 1) : \"memory\");\n"
+            "            __asm__ __volatile__(\"mfence\" : : : \"memory\");\n"
+            "        }\n"
+            "    }\n"
+            "#endif\n"
+            "    KeFlushIoBuffers(Mdl, FALSE, TRUE);\n"
+            "    IoFreeMdl(Mdl);\n"
+            "    KeMemoryBarrier();\n"
+            "}"
+        )
+        ads = ads.replace(a_clflush_old, a_clflush_new, 1)
+
         a_old1 = (
             "                Adapter->SupportPerEngineTdr =\n"
             "                    DxgkCapsCoreInterfaceVersionAtLeast(Adapter->MiniportContext->InitData.s.Version, DXGK_CAPS_CORE_LEVEL_WDDM_1_2) &&\n"
