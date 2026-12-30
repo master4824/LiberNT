@@ -110,6 +110,43 @@ jobs:
         )
         ps = ps.replace(p_old, p_new, 1)
 
+        p_shadow_old = (
+            "    KeMemoryBarrier();\n"
+            "    Entry.Type = DxgkPresentTypeBlt;"
+        )
+        assert p_shadow_old in ps, "p_shadow_old not found"
+        p_shadow_new = (
+            "#if defined(_M_AMD64) && (defined(__clang__) || defined(__GNUC__))\n"
+            "    {\n"
+            "        ULONG FIdx;\n"
+            "        for (FIdx = 0; FIdx < PresentDisplayOnly->NumDirtyRects; ++FIdx)\n"
+            "        {\n"
+            "            RECT FR = PresentDisplayOnly->pDirtyRect[FIdx];\n"
+            "            ULONG FRow;\n"
+            "            SIZE_T FBytes;\n"
+            "            if (FR.left < 0) FR.left = 0;\n"
+            "            if (FR.top < 0) FR.top = 0;\n"
+            "            if (FR.right > (LONG)Width) FR.right = (LONG)Width;\n"
+            "            if (FR.bottom > (LONG)Height) FR.bottom = (LONG)Height;\n"
+            "            if (FR.left >= FR.right || FR.top >= FR.bottom) continue;\n"
+            "            FBytes = (SIZE_T)(FR.right - FR.left) * sizeof(ULONG);\n"
+            "            for (FRow = (ULONG)FR.top; FRow < (ULONG)FR.bottom; ++FRow)\n"
+            "            {\n"
+            "                PUCHAR FPtr = DestinationVa + ((SIZE_T)FRow * DestinationPitch) + ((SIZE_T)FR.left * sizeof(ULONG));\n"
+            "                SIZE_T FOff;\n"
+            "                for (FOff = 0; FOff < FBytes; FOff += 64)\n"
+            "                    __asm__ __volatile__(\"clflush (%0)\" : : \"r\"(FPtr + FOff) : \"memory\");\n"
+            "                __asm__ __volatile__(\"clflush (%0)\" : : \"r\"(FPtr + FBytes - 1) : \"memory\");\n"
+            "            }\n"
+            "        }\n"
+            "        __asm__ __volatile__(\"mfence\" : : : \"memory\");\n"
+            "    }\n"
+            "#endif\n"
+            "    KeMemoryBarrier();\n"
+            "    Entry.Type = DxgkPresentTypeBlt;"
+        )
+        ps = ps.replace(p_shadow_old, p_shadow_new, 1)
+
         p_flush_old = (
             "        if (Entry->SourceIsSharedShadow)\n"
             "        {\n"
