@@ -11,7 +11,7 @@ jobs:
     - name: Source checkout
       uses: actions/checkout@v6
 
-    - name: Auto-patch vidmm.c, gpuva.c and present.c for WDDM 1.x DriverCaps
+    - name: Auto-patch vidmm.c, gpuva.c, present.c and adapter.c for WDDM 1.x
       run: |
         python3 - <<'PY'
         p = "drivers/directx/dxgkrnl/vidmm.c"
@@ -110,7 +110,46 @@ jobs:
         )
         ps = ps.replace(p_old, p_new, 1)
         open(pr, "w", encoding="utf-8").write(ps)
-        print("vidmm.c, gpuva.c and present.c patched successfully")
+
+        ad = "drivers/directx/dxgkrnl/adapter.c"
+        ads = open(ad, "r", encoding="utf-8").read()
+        a_old1 = (
+            "                Adapter->SupportPerEngineTdr =\n"
+            "                    DxgkCapsCoreInterfaceVersionAtLeast(Adapter->MiniportContext->InitData.s.Version, DXGK_CAPS_CORE_LEVEL_WDDM_1_2) &&\n"
+            "                    Caps->SupportPerEngineTDR &&\n"
+            "                    DXGK_CB_FULL(Adapter, DxgkDdiResetEngine) != NULL &&\n"
+            "                    DXGK_CB_FULL(Adapter, DxgkDdiQueryEngineStatus) != NULL &&\n"
+            "                    DXGK_CB_FULL(Adapter, DxgkDdiQueryDependentEngineGroup) != NULL;"
+        )
+        assert a_old1 in ads, "a_old1 not found"
+        a_new1 = (
+            "                Adapter->SupportPerEngineTdr =\n"
+            "                    DxgkCapsCoreInterfaceVersionAtLeast(Adapter->MiniportContext->InitData.s.Version, DXGK_CAPS_CORE_LEVEL_WDDM_1_2) &&\n"
+            "                    Caps->SupportPerEngineTDR &&\n"
+            "                    Adapter->DriverCapsWddmVersion >= DXGKDDI_WDDMv2 &&\n"
+            "                    DXGK_CB_FULL(Adapter, DxgkDdiResetEngine) != NULL &&\n"
+            "                    DXGK_CB_FULL(Adapter, DxgkDdiQueryEngineStatus) != NULL &&\n"
+            "                    DXGK_CB_FULL(Adapter, DxgkDdiQueryDependentEngineGroup) != NULL;\n"
+            "                DXGKRNL_WARN(\"AdapterCaps: WDDM=0x%X PerEngineTdr=%u->%u Flip=0x%X VidMm=0x%X PagingNode=%u Nodes=%u\\n\", (UINT)Caps->WDDMVersion, (UINT)Caps->SupportPerEngineTDR, (UINT)Adapter->SupportPerEngineTdr, (UINT)Caps->FlipCaps.Value, (UINT)Caps->MemoryManagementCaps.Value, (UINT)Caps->MemoryManagementCaps.PagingNode, (UINT)Caps->GpuEngineTopology.NbAsymetricProcessingNodes);"
+        )
+        ads = ads.replace(a_old1, a_new1, 1)
+
+        a_old2 = (
+            "    if (!Handled)\n"
+            "        InterlockedIncrement(&Adapter->UnhandledIsrCount);"
+        )
+        assert a_old2 in ads, "a_old2 not found"
+        a_new2 = (
+            "    if (!Handled)\n"
+            "    {\n"
+            "        LONG Unhandled = InterlockedIncrement(&Adapter->UnhandledIsrCount);\n"
+            "        if (Unhandled == 1 || Unhandled == 100 || Unhandled == 10000)\n"
+            "            DXGKRNL_WARN(\"ISR: unhandled=%ld msg=%lu irq=%ld notify=%ld\\n\", Unhandled, MessageNumber, Adapter->InterruptCount, Adapter->NotifyTotalCount);\n"
+            "    }"
+        )
+        ads = ads.replace(a_old2, a_new2, 1)
+        open(ad, "w", encoding="utf-8").write(ads)
+        print("vidmm.c, gpuva.c, present.c and adapter.c patched successfully")
         PY
 
     - name: Install host build tools
