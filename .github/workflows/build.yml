@@ -11,7 +11,7 @@ jobs:
     - name: Source checkout
       uses: actions/checkout@v6
 
-    - name: Auto-patch vidmm.c and gpuva.c for WDDM 1.x DriverCaps check
+    - name: Auto-patch vidmm.c, gpuva.c and present.c for WDDM 1.x DriverCaps
       run: |
         python3 - <<'PY'
         p = "drivers/directx/dxgkrnl/vidmm.c"
@@ -86,7 +86,31 @@ jobs:
         )
         gs = gs.replace(g_old, g_new, 1)
         open(g, "w", encoding="utf-8").write(gs)
-        print("vidmm.c and gpuva.c patched successfully")
+
+        pr = "drivers/directx/dxgkrnl/present.c"
+        ps = open(pr, "r", encoding="utf-8").read()
+        p_old = (
+            "    PDXGKDDI_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY PfnSetMpo;\n"
+            "    NTSTATUS Status;\n"
+            "\n"
+            "#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_1)"
+        )
+        assert p_old in ps, "p_old not found"
+        p_new = (
+            "    PDXGKDDI_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY PfnSetMpo;\n"
+            "    NTSTATUS Status;\n"
+            "\n"
+            "    if ((!Adapter->SupportMultiPlaneOverlay || Adapter->MaxOverlayPlanes == 0) &&\n"
+            "        DXGK_CB_FULL(Adapter, DxgkDdiSetVidPnSourceAddress) != NULL)\n"
+            "    {\n"
+            "        return STATUS_NOT_SUPPORTED;\n"
+            "    }\n"
+            "\n"
+            "#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_1)"
+        )
+        ps = ps.replace(p_old, p_new, 1)
+        open(pr, "w", encoding="utf-8").write(ps)
+        print("vidmm.c, gpuva.c and present.c patched successfully")
         PY
 
     - name: Install host build tools
