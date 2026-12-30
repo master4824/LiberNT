@@ -109,6 +109,91 @@ jobs:
             "#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_1)"
         )
         ps = ps.replace(p_old, p_new, 1)
+
+        pr_ring_anchor = "static NTSTATUS\nDxgkpExecuteFullPresentMeasured("
+        assert pr_ring_anchor in ps, "pr_ring_anchor not found"
+        pr_ring = (
+            "typedef struct _DXGKP_PRESENT_RING_ENTRY {\n"
+            "    ULONG64 PresentId;\n"
+            "    ULONG Fence;\n"
+            "    ULONG Node;\n"
+            "    ULONG Type;\n"
+            "    ULONG Bytes;\n"
+            "    ULONG Patches;\n"
+            "    ULONG DmaSeg;\n"
+            "    ULONGLONG DmaAddr;\n"
+            "    ULONG SrcSeg;\n"
+            "    ULONGLONG SrcAddr;\n"
+            "    ULONG DstSeg;\n"
+            "    ULONGLONG DstAddr;\n"
+            "    NTSTATUS Status;\n"
+            "} DXGKP_PRESENT_RING_ENTRY;\n"
+            "static DXGKP_PRESENT_RING_ENTRY g_PresentRing[16];\n"
+            "static volatile LONG g_PresentRingSeq = 0;\n"
+            "VOID DxgkpDumpRecentPresents(VOID)\n"
+            "{\n"
+            "    LONG End = InterlockedCompareExchange(&g_PresentRingSeq, 0, 0);\n"
+            "    LONG i;\n"
+            "    DXGKRNL_ERR(\"TDR recent presents (seq=%ld):\\n\", End);\n"
+            "    for (i = 0; i < 16; ++i)\n"
+            "    {\n"
+            "        DXGKP_PRESENT_RING_ENTRY *E = &g_PresentRing[(End - 16 + i) & 15];\n"
+            "        if (E->PresentId == 0) continue;\n"
+            "        DXGKRNL_ERR(\"TDR   P#%I64u fence=%lu node=%lu type=%lu bytes=%lu patches=%lu dma=%lu:0x%I64x src=%lu:0x%I64x dst=%lu:0x%I64x st=0x%08lx\\n\",\n"
+            "                    E->PresentId, E->Fence, E->Node, E->Type, E->Bytes, E->Patches,\n"
+            "                    E->DmaSeg, E->DmaAddr, E->SrcSeg, E->SrcAddr, E->DstSeg, E->DstAddr, E->Status);\n"
+            "    }\n"
+            "}\n\n"
+        )
+        ps = ps.replace(pr_ring_anchor, pr_ring + pr_ring_anchor, 1)
+
+        pr_loc_old = "    BOOLEAN Handled;\n    BOOLEAN KmdTransaction = FALSE;"
+        assert pr_loc_old in ps, "pr_loc_old not found"
+        pr_loc_new = "    BOOLEAN Handled;\n    BOOLEAN KmdTransaction = FALSE;\n    ULONG TrDmaSeg = 0;\n    ULONGLONG TrDmaAddr = 0;"
+        ps = ps.replace(pr_loc_old, pr_loc_new, 1)
+
+        pr_sub_old = (
+            "RetryTrackedSubmit:\n"
+            "        Status = VidSchSubmitCommandTracked(Adapter, PresentNode, PresentEngine, DmaBuffer, DmaBufferPrivateData, DmaBufferPrivateDataSize, PresentAllocationList, DXGK_PRESENT_MAX_INDEX + 1, PatchLocationList, PatchEntries, Adapter->SchedulingCaps.MultiEngineAware ? NULL : MiniportDeviceHandle, Adapter->SchedulingCaps.MultiEngineAware ? MiniportContextHandle : NULL, PresentPriority, &TrackArgs, SubmitFlags.Value, Entry->VidPnSourceId, &VidSchFence);"
+        )
+        assert pr_sub_old in ps, "pr_sub_old not found"
+        pr_sub_new = (
+            "        TrDmaSeg = DmaBuffer->SegmentId;\n"
+            "        TrDmaAddr = (ULONGLONG)DmaBuffer->SegmentAddress.QuadPart;\n"
+            + pr_sub_old
+        )
+        ps = ps.replace(pr_sub_old, pr_sub_new, 1)
+
+        pr_done_old = (
+            "PresentSubmissionDone:\n"
+            "        if (NT_SUCCESS(Status) && SubmissionFenceId != 0)\n"
+            "        {\n"
+            "            Entry->SubmissionFenceId = SubmissionFenceId;\n"
+            "            Entry->SubmissionNodeOrdinal = PresentNode;\n"
+            "        }"
+        )
+        assert pr_done_old in ps, "pr_done_old not found"
+        pr_done_new = (
+            pr_done_old
+            + "\n        {\n"
+            "            LONG Slot = (InterlockedIncrement(&g_PresentRingSeq) - 1) & 15;\n"
+            "            DXGKP_PRESENT_RING_ENTRY *E = &g_PresentRing[Slot];\n"
+            "            E->PresentId = Entry->PresentId;\n"
+            "            E->Fence = SubmissionFenceId;\n"
+            "            E->Node = PresentNode;\n"
+            "            E->Type = (ULONG)Entry->Type;\n"
+            "            E->Bytes = DmaBytesUsed;\n"
+            "            E->Patches = PatchEntries;\n"
+            "            E->DmaSeg = TrDmaSeg;\n"
+            "            E->DmaAddr = TrDmaAddr;\n"
+            "            E->SrcSeg = Entry->SourceAllocation != NULL ? Entry->SourceAllocation->SegmentId : 0;\n"
+            "            E->SrcAddr = Entry->SourceAllocation != NULL ? (ULONGLONG)Entry->SourceAllocation->PhysicalAddress.QuadPart : 0;\n"
+            "            E->DstSeg = Entry->DestinationAllocation != NULL ? Entry->DestinationAllocation->SegmentId : 0;\n"
+            "            E->DstAddr = Entry->DestinationAllocation != NULL ? (ULONGLONG)Entry->DestinationAllocation->PhysicalAddress.QuadPart : 0;\n"
+            "            E->Status = Status;\n"
+            "        }"
+        )
+        ps = ps.replace(pr_done_old, pr_done_new, 1)
         open(pr, "w", encoding="utf-8").write(ps)
 
         ad = "drivers/directx/dxgkrnl/adapter.c"
@@ -148,6 +233,15 @@ jobs:
             "    }"
         )
         ads = ads.replace(a_old2, a_new2, 1)
+
+        a_old3 = "static VOID\nNTAPI\nDxgkpTdrWorker("
+        assert a_old3 in ads, "a_old3 not found"
+        ads = ads.replace(a_old3, "VOID DxgkpDumpRecentPresents(VOID);\n\n" + a_old3, 1)
+
+        a_old4 = "    VidSchDumpEngineDiagnostics(Adapter, FALSE);\n    DxgkGpuVaDumpRecentEvents();"
+        assert a_old4 in ads, "a_old4 not found"
+        ads = ads.replace(a_old4, a_old4 + "\n    DxgkpDumpRecentPresents();", 1)
+
         open(ad, "w", encoding="utf-8").write(ads)
         print("vidmm.c, gpuva.c, present.c and adapter.c patched successfully")
         PY
