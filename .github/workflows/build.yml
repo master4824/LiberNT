@@ -293,7 +293,7 @@ jobs:
             "    if (pRender->Flags.RenderKm || pRender->Flags.RenderKmReadback)\n"
             "    {\n"
             "        if (InterlockedIncrement(&RenderFailLogs) <= 20)\n"
-            "            DXGKRNL_WARN(\"DxgkRender FAIL[flags]: hCtx=0x%X flags=0x%X\\n\", pRender->hContext, pRender->Flags.Value);\n"
+            "            DXGKRNL_WARN(\"DxgkRender FAIL[flags]: hCtx=0x%X km=%u rb=%u\\n\", pRender->hContext, (UINT)pRender->Flags.RenderKm, (UINT)pRender->Flags.RenderKmReadback);\n"
             "        return STATUS_INVALID_PARAMETER;\n"
             "    }\n"
             "\n"
