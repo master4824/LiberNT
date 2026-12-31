@@ -332,7 +332,7 @@ jobs:
             "        DxgkReleaseKmdCall(Adapter);\n"
             "        Partial = (Status == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER);\n"
             "        if (!NT_SUCCESS(Status) && !Partial)\n"
-            "            goto Cleanup;"
+            "            goto Cleanup;\n"
         )
         assert dm_ddi_old in dms, "dm_ddi_old not found"
         dm_ddi_new = (
@@ -342,9 +342,106 @@ jobs:
             "        Partial = (Status == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER);\n"
             "        if (!NT_SUCCESS(Status) && !Partial)\n"
             "            goto Cleanup;\n"
-            "        FailStage = \"post-ddi\";"
+            "        FailStage = \"post-ddi\";\n"
         )
         dms = dms.replace(dm_ddi_old, dm_ddi_new, 1)
+
+        dm_priv_old = (
+            "        if (!DxgkMeasureDmaPrivateData(DmaBufferPrivateData,\n"
+            "                                       DmaBufferPrivateDataSize,\n"
+            "                                       RenderArgs.pDmaBufferPrivateData,\n"
+            "                                       RenderArgs.DmaBufferPrivateDataSize,\n"
+            "                                       &DmaBuffer->PrivateDataUsed))\n"
+            "        {\n"
+            "            Status = STATUS_INVALID_PARAMETER;\n"
+            "            goto Cleanup;\n"
+            "        }"
+        )
+        assert dm_priv_old in dms, "dm_priv_old not found"
+        dm_priv_new = (
+            "        if (!DxgkMeasureDmaPrivateData(DmaBufferPrivateData,\n"
+            "                                       DmaBufferPrivateDataSize,\n"
+            "                                       RenderArgs.pDmaBufferPrivateData,\n"
+            "                                       RenderArgs.DmaBufferPrivateDataSize,\n"
+            "                                       &DmaBuffer->PrivateDataUsed))\n"
+            "        {\n"
+            "            FailStage = \"priv-data\";\n"
+            "            if (InterlockedIncrement(&RenderFailLogs) <= 20)\n"
+            "                DXGKRNL_WARN(\"DxgkRender PRIV: base=%p next=%p delta=%Id sz=%lu nextSz=%lu dmaUsed=%u/%u\\n\", DmaBufferPrivateData, RenderArgs.pDmaBufferPrivateData, (LONG_PTR)((PUCHAR)RenderArgs.pDmaBufferPrivateData - (PUCHAR)DmaBufferPrivateData), DmaBufferPrivateDataSize, RenderArgs.DmaBufferPrivateDataSize, DmaBytesUsed, DmaBuffer->Capacity);\n"
+            "            Status = STATUS_INVALID_PARAMETER;\n"
+            "            goto Cleanup;\n"
+            "        }"
+        )
+        dms = dms.replace(dm_priv_old, dm_priv_new, 1)
+
+        dm_pptr_old = (
+            "        if (RenderArgs.pPatchLocationListOut < PatchOut ||\n"
+            "            (SIZE_T)(RenderArgs.pPatchLocationListOut - PatchOut) > PatchCapacity)\n"
+            "        {\n"
+            "            Status = STATUS_INVALID_PARAMETER;\n"
+            "            goto Cleanup;\n"
+            "        }"
+        )
+        assert dm_pptr_old in dms, "dm_pptr_old not found"
+        dm_pptr_new = (
+            "        if (RenderArgs.pPatchLocationListOut < PatchOut ||\n"
+            "            (SIZE_T)(RenderArgs.pPatchLocationListOut - PatchOut) > PatchCapacity)\n"
+            "        {\n"
+            "            FailStage = \"patch-ptr\";\n"
+            "            if (InterlockedIncrement(&RenderFailLogs) <= 20)\n"
+            "                DXGKRNL_WARN(\"DxgkRender PATCHPTR: base=%p out=%p cap=%u\\n\", PatchOut, RenderArgs.pPatchLocationListOut, PatchCapacity);\n"
+            "            Status = STATUS_INVALID_PARAMETER;\n"
+            "            goto Cleanup;\n"
+            "        }"
+        )
+        dms = dms.replace(dm_pptr_old, dm_pptr_new, 1)
+
+        dm_pidx_old = (
+            "            if (AllocationIndex >= pRender->AllocationCount)\n"
+            "            {\n"
+            "                Status = STATUS_INVALID_PARAMETER;\n"
+            "                goto Cleanup;\n"
+            "            }"
+        )
+        assert dm_pidx_old in dms, "dm_pidx_old not found"
+        dm_pidx_new = (
+            "            if (AllocationIndex >= pRender->AllocationCount)\n"
+            "            {\n"
+            "                FailStage = \"patch-idx\";\n"
+            "                if (InterlockedIncrement(&RenderFailLogs) <= 20)\n"
+            "                    DXGKRNL_WARN(\"DxgkRender PATCHIDX: i=%u/%u allocIdx=%u allocCnt=%u\\n\", Index, PatchOutCount, AllocationIndex, pRender->AllocationCount);\n"
+            "                Status = STATUS_INVALID_PARAMETER;\n"
+            "                goto Cleanup;\n"
+            "            }"
+        )
+        dms = dms.replace(dm_pidx_old, dm_pidx_new, 1)
+
+        dm_poff_old = (
+            "            if (AllocationReferences[AllocationIndex] == NULL ||\n"
+            "                PatchOut[Index].AllocationOffset >= AllocationReferences[AllocationIndex]->Size)\n"
+            "            {\n"
+            "                Status = STATUS_INVALID_PARAMETER;\n"
+            "                goto Cleanup;\n"
+            "            }"
+        )
+        assert dm_poff_old in dms, "dm_poff_old not found"
+        dm_poff_new = (
+            "            if (AllocationReferences[AllocationIndex] == NULL ||\n"
+            "                PatchOut[Index].AllocationOffset >= AllocationReferences[AllocationIndex]->Size)\n"
+            "            {\n"
+            "                FailStage = \"patch-off\";\n"
+            "                if (InterlockedIncrement(&RenderFailLogs) <= 20)\n"
+            "                    DXGKRNL_WARN(\"DxgkRender PATCHOFF: i=%u/%u allocIdx=%u h=0x%X off=%u sz=%I64u dmaOff=%u slot=%u drvId=%u\\n\", Index, PatchOutCount, AllocationIndex, CapturedAllocations[AllocationIndex].hAllocation, PatchOut[Index].AllocationOffset, AllocationReferences[AllocationIndex] != NULL ? (ULONGLONG)AllocationReferences[AllocationIndex]->Size : 0ULL, PatchOut[Index].PatchOffset, PatchOut[Index].SlotId, PatchOut[Index].DriverId);\n"
+            "                Status = STATUS_INVALID_PARAMETER;\n"
+            "                goto Cleanup;\n"
+            "            }"
+        )
+        dms = dms.replace(dm_poff_old, dm_poff_new, 1)
+
+        dm_sub_old = "RetryTrackedSubmit:\n            Status = VidSchSubmitCommandTracked(Adapter,"
+        assert dm_sub_old in dms, "dm_sub_old not found"
+        dm_sub_new = "RetryTrackedSubmit:\n            FailStage = \"submit-cmd\";\n            Status = VidSchSubmitCommandTracked(Adapter,"
+        dms = dms.replace(dm_sub_old, dm_sub_new, 1)
 
         dm_bnd_old = (
             "    if (pRender->AllocationCount > Context->RenderAllocationListSize ||\n"
