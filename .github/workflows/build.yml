@@ -11,7 +11,7 @@ jobs:
     - name: Source checkout
       uses: actions/checkout@v6
 
-    - name: Auto-patch vidmm.c, gpuva.c, present.c, adapter.c and dma.c for WDDM 1.x
+    - name: Auto-patch vidmm.c, gpuva.c, present.c, adapter.c, dma.c and d3dkmt.c for WDDM 1.x
       run: |
         python3 - <<'PY'
         p = "drivers/directx/dxgkrnl/vidmm.c"
@@ -373,7 +373,35 @@ jobs:
 
         dm_sub_old = "RetryTrackedSubmit:\n            Status = VidSchSubmitCommandTracked(Adapter,"
         assert dm_sub_old in dms, "dm_sub_old not found"
-        dm_sub_new = "RetryTrackedSubmit:\n            FailStage = \"submit-cmd\";\n            Status = VidSchSubmitCommandTracked(Adapter,"
+        dm_sub_new = (
+            "#if defined(_M_AMD64) && (defined(__clang__) || defined(__GNUC__))\n"
+            "            {\n"
+            "                UINT FIdx;\n"
+            "                BOOLEAN FlushedAny = FALSE;\n"
+            "                for (FIdx = 0; FIdx < TrackCount; ++FIdx)\n"
+            "                {\n"
+            "                    PDXGKVMM_ALLOCATION FA = TrackReferences[FIdx];\n"
+            "                    if (FA != NULL && FA->SystemMemory != NULL && FA->Size != 0 && FA->Size <= (16ULL * 1024ULL * 1024ULL))\n"
+            "                    {\n"
+            "                        PUCHAR FPtr = (PUCHAR)FA->SystemMemory;\n"
+            "                        SIZE_T FOff;\n"
+            "                        _SEH2_TRY\n"
+            "                        {\n"
+            "                            for (FOff = 0; FOff < FA->Size; FOff += 64)\n"
+            "                                __asm__ __volatile__(\"clflush (%0)\" : : \"r\"(FPtr + FOff) : \"memory\");\n"
+            "                            __asm__ __volatile__(\"clflush (%0)\" : : \"r\"(FPtr + FA->Size - 1) : \"memory\");\n"
+            "                            FlushedAny = TRUE;\n"
+            "                        }\n"
+            "                        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}\n"
+            "                        _SEH2_END;\n"
+            "                    }\n"
+            "                }\n"
+            "                if (FlushedAny)\n"
+            "                    __asm__ __volatile__(\"mfence\" : : : \"memory\");\n"
+            "            }\n"
+            "#endif\n"
+            "RetryTrackedSubmit:\n            FailStage = \"submit-cmd\";\n            Status = VidSchSubmitCommandTracked(Adapter,"
+        )
         dms = dms.replace(dm_sub_old, dm_sub_new, 1)
 
         dm_clean_old = "Cleanup:\n    DxgkpRenderReleaseAllocations(AllocationReferences, OpenBindings, ReferencedCount);"
@@ -386,7 +414,64 @@ jobs:
         )
         dms = dms.replace(dm_clean_old, dm_clean_new, 1)
         open(dm, "w", encoding="utf-8").write(dms)
-        print("vidmm.c, gpuva.c, present.c, adapter.c and dma.c patched successfully")
+
+        dk = "drivers/directx/dxgkrnl/d3dkmt.c"
+        dks = open(dk, "r", encoding="utf-8").read()
+        d_ul1_old = "            DxgkVidMmUnmapAllocationCpu(UnlockAlloc);\n            DxgkVidMmEndSwizzledLock(UnlockAlloc);"
+        assert dks.count(d_ul1_old) == 1, "d_ul1_old not unique"
+        d_ul1_new = (
+            "#if defined(_M_AMD64) && (defined(__clang__) || defined(__GNUC__))\n"
+            "            {\n"
+            "                PUCHAR FPtr = (PUCHAR)(UnlockAlloc->CpuAddress != NULL ? UnlockAlloc->CpuAddress : UnlockAlloc->SystemMemory);\n"
+            "                if (FPtr != NULL && UnlockAlloc->Size != 0 && UnlockAlloc->Size <= (64ULL * 1024ULL * 1024ULL))\n"
+            "                {\n"
+            "                    SIZE_T FOff;\n"
+            "                    _SEH2_TRY\n"
+            "                    {\n"
+            "                        for (FOff = 0; FOff < UnlockAlloc->Size; FOff += 64)\n"
+            "                            __asm__ __volatile__(\"clflush (%0)\" : : \"r\"(FPtr + FOff) : \"memory\");\n"
+            "                        __asm__ __volatile__(\"clflush (%0)\" : : \"r\"(FPtr + UnlockAlloc->Size - 1) : \"memory\");\n"
+            "                        __asm__ __volatile__(\"mfence\" : : : \"memory\");\n"
+            "                    }\n"
+            "                    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}\n"
+            "                    _SEH2_END;\n"
+            "                }\n"
+            "            }\n"
+            "#endif\n"
+            + d_ul1_old
+        )
+        dks = dks.replace(d_ul1_old, d_ul1_new, 1)
+
+        d_ul2_old = (
+            "                    if (UserMappingCaller)\n"
+            "                    {\n"
+            "                        Locked = DxgkVidMmUnmapAllocationUser(UnlockAlloc);"
+        )
+        assert dks.count(d_ul2_old) == 1, "d_ul2_old not unique"
+        d_ul2_new = (
+            "#if defined(_M_AMD64) && (defined(__clang__) || defined(__GNUC__))\n"
+            "                    {\n"
+            "                        PUCHAR FPtr = (PUCHAR)(UnlockAlloc->CpuAddress != NULL ? UnlockAlloc->CpuAddress : UnlockAlloc->SystemMemory);\n"
+            "                        if (FPtr != NULL && UnlockAlloc->Size != 0 && UnlockAlloc->Size <= (64ULL * 1024ULL * 1024ULL))\n"
+            "                        {\n"
+            "                            SIZE_T FOff;\n"
+            "                            _SEH2_TRY\n"
+            "                            {\n"
+            "                                for (FOff = 0; FOff < UnlockAlloc->Size; FOff += 64)\n"
+            "                                    __asm__ __volatile__(\"clflush (%0)\" : : \"r\"(FPtr + FOff) : \"memory\");\n"
+            "                                __asm__ __volatile__(\"clflush (%0)\" : : \"r\"(FPtr + UnlockAlloc->Size - 1) : \"memory\");\n"
+            "                                __asm__ __volatile__(\"mfence\" : : : \"memory\");\n"
+            "                            }\n"
+            "                            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}\n"
+            "                            _SEH2_END;\n"
+            "                        }\n"
+            "                    }\n"
+            "#endif\n"
+            + d_ul2_old
+        )
+        dks = dks.replace(d_ul2_old, d_ul2_new, 1)
+        open(dk, "w", encoding="utf-8").write(dks)
+        print("vidmm.c, gpuva.c, present.c, adapter.c, dma.c and d3dkmt.c patched successfully")
         PY
 
     - name: Install host build tools
