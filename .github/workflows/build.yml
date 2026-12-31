@@ -11,7 +11,7 @@ jobs:
     - name: Source checkout
       uses: actions/checkout@v6
 
-    - name: Auto-patch vidmm.c, gpuva.c, present.c and adapter.c for WDDM 1.x
+    - name: Auto-patch vidmm.c, gpuva.c, present.c, adapter.c and dma.c for WDDM 1.x
       run: |
         python3 - <<'PY'
         p = "drivers/directx/dxgkrnl/vidmm.c"
@@ -271,9 +271,115 @@ jobs:
             "                DXGKRNL_WARN(\"AdapterCaps: WDDM=0x%X PerEngineTdr=%u->%u Flip=0x%X VidMm=0x%X PagingNode=%u Nodes=%u\\n\", (UINT)Caps->WDDMVersion, (UINT)Caps->SupportPerEngineTDR, (UINT)Adapter->SupportPerEngineTdr, (UINT)Caps->FlipCaps.Value, (UINT)Caps->MemoryManagementCaps.Value, (UINT)Caps->MemoryManagementCaps.PagingNode, (UINT)Caps->GpuEngineTopology.NbAsymetricProcessingNodes);"
         )
         ads = ads.replace(a_old1, a_new1, 1)
-
         open(ad, "w", encoding="utf-8").write(ads)
-        print("vidmm.c, gpuva.c, present.c and adapter.c patched successfully")
+
+        dm = "drivers/directx/dxgkrnl/dma.c"
+        dms = open(dm, "r", encoding="utf-8").read()
+        dm_loc_old = "    BOOLEAN KmdTransaction = FALSE;"
+        assert dms.count(dm_loc_old) == 1, "dm_loc_old not unique"
+        dm_loc_new = "    BOOLEAN KmdTransaction = FALSE;\n    const char *FailStage = \"init\";\n    static LONG RenderFailLogs = 0;"
+        dms = dms.replace(dm_loc_old, dm_loc_new, 1)
+
+        dm_early_old = (
+            "    if (pRender->Flags.RenderKm || pRender->Flags.RenderKmReadback)\n"
+            "        return STATUS_INVALID_PARAMETER;\n"
+            "\n"
+            "    Context = DxgkLookupContextByHandle(pRender->hContext, &Adapter, &Device);\n"
+            "    if (Context == NULL)\n"
+            "        return STATUS_INVALID_PARAMETER;"
+        )
+        assert dm_early_old in dms, "dm_early_old not found"
+        dm_early_new = (
+            "    if (pRender->Flags.RenderKm || pRender->Flags.RenderKmReadback)\n"
+            "    {\n"
+            "        if (InterlockedIncrement(&RenderFailLogs) <= 20)\n"
+            "            DXGKRNL_WARN(\"DxgkRender FAIL[flags]: hCtx=0x%X flags=0x%X\\n\", pRender->hContext, pRender->Flags.Value);\n"
+            "        return STATUS_INVALID_PARAMETER;\n"
+            "    }\n"
+            "\n"
+            "    Context = DxgkLookupContextByHandle(pRender->hContext, &Adapter, &Device);\n"
+            "    if (Context == NULL)\n"
+            "    {\n"
+            "        if (InterlockedIncrement(&RenderFailLogs) <= 20)\n"
+            "            DXGKRNL_WARN(\"DxgkRender FAIL[ctx-lookup]: hCtx=0x%X\\n\", pRender->hContext);\n"
+            "        return STATUS_INVALID_PARAMETER;\n"
+            "    }"
+        )
+        dms = dms.replace(dm_early_old, dm_early_new, 1)
+
+        dm_va_old = (
+            "    if (Context->VirtualAddressing)\n"
+            "    {\n"
+            "        /* Virtual contexts submit through SubmitCommandVirtual, not here. */\n"
+            "        DxgkDereferenceContext(Context);\n"
+            "        return STATUS_INVALID_PARAMETER;\n"
+            "    }"
+        )
+        assert dm_va_old in dms, "dm_va_old not found"
+        dm_va_new = (
+            "    if (Context->VirtualAddressing)\n"
+            "    {\n"
+            "        if (InterlockedIncrement(&RenderFailLogs) <= 20)\n"
+            "            DXGKRNL_WARN(\"DxgkRender FAIL[virt-ctx]: hCtx=0x%X\\n\", pRender->hContext);\n"
+            "        DxgkDereferenceContext(Context);\n"
+            "        return STATUS_INVALID_PARAMETER;\n"
+            "    }"
+        )
+        dms = dms.replace(dm_va_old, dm_va_new, 1)
+
+        dm_ddi_old = (
+            "        Status = DXGK_CB_FULL(Adapter, DxgkDdiRender)(Context->hMiniportContext != NULL ? Context->hMiniportContext : Device->hMiniportDevice, &RenderArgs);\n"
+            "        DxgkReleaseKmdCall(Adapter);\n"
+            "        Partial = (Status == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER);\n"
+            "        if (!NT_SUCCESS(Status) && !Partial)\n"
+            "            goto Cleanup;"
+        )
+        assert dm_ddi_old in dms, "dm_ddi_old not found"
+        dm_ddi_new = (
+            "        FailStage = \"ddi-render\";\n"
+            "        Status = DXGK_CB_FULL(Adapter, DxgkDdiRender)(Context->hMiniportContext != NULL ? Context->hMiniportContext : Device->hMiniportDevice, &RenderArgs);\n"
+            "        DxgkReleaseKmdCall(Adapter);\n"
+            "        Partial = (Status == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER);\n"
+            "        if (!NT_SUCCESS(Status) && !Partial)\n"
+            "            goto Cleanup;\n"
+            "        FailStage = \"post-ddi\";"
+        )
+        dms = dms.replace(dm_ddi_old, dm_ddi_new, 1)
+
+        dm_bnd_old = (
+            "    if (pRender->AllocationCount > Context->RenderAllocationListSize ||\n"
+            "        pRender->PatchLocationCount > Context->RenderPatchLocationListSize)\n"
+            "    {\n"
+            "        Status = STATUS_INVALID_PARAMETER;\n"
+            "        goto Cleanup;\n"
+            "    }\n"
+            "    if (pRender->CommandLength > Context->RenderCommandBufferSize ||\n"
+            "        pRender->CommandOffset > Context->RenderCommandBufferSize ||\n"
+            "        pRender->CommandOffset + pRender->CommandLength > Context->RenderCommandBufferSize)\n"
+            "    {\n"
+            "        Status = STATUS_INVALID_PARAMETER;\n"
+            "        goto Cleanup;\n"
+            "    }"
+        )
+        assert dm_bnd_old in dms, "dm_bnd_old not found"
+        dm_bnd_new = (
+            "    FailStage = \"ring-bounds\";\n"
+            + dm_bnd_old
+            + "\n    FailStage = \"alloc-patch\";"
+        )
+        dms = dms.replace(dm_bnd_old, dm_bnd_new, 1)
+
+        dm_clean_old = "Cleanup:\n    DxgkpRenderReleaseAllocations(AllocationReferences, OpenBindings, ReferencedCount);"
+        assert dm_clean_old in dms, "dm_clean_old not found"
+        dm_clean_new = (
+            "Cleanup:\n"
+            "    if (!NT_SUCCESS(Status) && InterlockedIncrement(&RenderFailLogs) <= 20)\n"
+            "        DXGKRNL_WARN(\"DxgkRender FAIL[%s]: st=0x%08lX hCtx=0x%X cmd=%u/%u ring=%u alloc=%u/%u patch=%u/%u priv=%u\\n\", FailStage, Status, pRender->hContext, pRender->CommandOffset, pRender->CommandLength, Context->RenderCommandBufferSize, pRender->AllocationCount, Context->RenderAllocationListSize, pRender->PatchLocationCount, Context->RenderPatchLocationListSize, DmaBufferPrivateDataSize);\n"
+            "    DxgkpRenderReleaseAllocations(AllocationReferences, OpenBindings, ReferencedCount);"
+        )
+        dms = dms.replace(dm_clean_old, dm_clean_new, 1)
+        open(dm, "w", encoding="utf-8").write(dms)
+        print("vidmm.c, gpuva.c, present.c, adapter.c and dma.c patched successfully")
         PY
 
     - name: Install host build tools
