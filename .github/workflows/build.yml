@@ -51,6 +51,32 @@ jobs:
             "    DXGKRNL_WARN(\"VidMm: InitVersion=0x%X DriverCapsWddmVersion=0x%X UsingSeg4=%u UsingSeg3=%u\\n\", Adapter->MiniportContext->InitData.s.Version, WddmVersion, (UINT)UsingSeg4, (UINT)UsingSeg3);"
         )
         s = s.replace(old, new, 1)
+
+        zf_old = (
+            "    if (Status == STATUS_NOT_SUPPORTED && DxgkPagingOperationSupported(Adapter, DxgkPagingOpFill))\n"
+            "    {\n"
+            "        Op.Type = DxgkPagingOpFill;\n"
+            "        Op.hMiniportDevice = Adapter->PagingSystemDevice != NULL ? Adapter->PagingSystemDevice->hMiniportDevice : NULL;\n"
+            "        Op.DestinationGpuVirtualAddress = 0;\n"
+            "        Op.DestinationSegmentId = Allocation->SegmentId;\n"
+            "        Op.DestinationSegmentAddress.QuadPart = (LONGLONG)Allocation->SegmentOffset;\n"
+            "        Status = DxgkPagingExecuteSynchronous(Adapter, Allocation->Device, &Op);\n"
+            "    }"
+        )
+        assert zf_old in s, "zf_old not found"
+        zf_new = (
+            "    if (Status == STATUS_NOT_SUPPORTED && DxgkPagingOperationSupported(Adapter, DxgkPagingOpFill))\n"
+            "    {\n"
+            "        Op.Type = DxgkPagingOpFill;\n"
+            "        Op.hMiniportDevice = Adapter->PagingSystemDevice != NULL ? Adapter->PagingSystemDevice->hMiniportDevice : NULL;\n"
+            "        Op.hMiniportAllocation = NULL;\n"
+            "        Op.DestinationGpuVirtualAddress = 0;\n"
+            "        Op.DestinationSegmentId = Allocation->SegmentId;\n"
+            "        Op.DestinationSegmentAddress.QuadPart = (LONGLONG)Allocation->SegmentOffset;\n"
+            "        Status = DxgkPagingExecuteSynchronous(Adapter, Allocation->Device, &Op);\n"
+            "    }"
+        )
+        s = s.replace(zf_old, zf_new, 1)
         open(p, "w", encoding="utf-8").write(s)
 
         g = "drivers/directx/dxgkrnl/gpuva.c"
@@ -275,77 +301,6 @@ jobs:
 
         dm = "drivers/directx/dxgkrnl/dma.c"
         dms = open(dm, "r", encoding="utf-8").read()
-        dm_loc_old = "    BOOLEAN KmdTransaction = FALSE;"
-        assert dms.count(dm_loc_old) == 1, "dm_loc_old not unique"
-        dm_loc_new = "    BOOLEAN KmdTransaction = FALSE;\n    const char *FailStage = \"init\";\n    static LONG RenderFailLogs = 0;"
-        dms = dms.replace(dm_loc_old, dm_loc_new, 1)
-
-        dm_early_old = (
-            "    if (pRender->Flags.RenderKm || pRender->Flags.RenderKmReadback)\n"
-            "        return STATUS_INVALID_PARAMETER;\n"
-            "\n"
-            "    Context = DxgkLookupContextByHandle(pRender->hContext, &Adapter, &Device);\n"
-            "    if (Context == NULL)\n"
-            "        return STATUS_INVALID_PARAMETER;"
-        )
-        assert dm_early_old in dms, "dm_early_old not found"
-        dm_early_new = (
-            "    if (pRender->Flags.RenderKm || pRender->Flags.RenderKmReadback)\n"
-            "    {\n"
-            "        if (InterlockedIncrement(&RenderFailLogs) <= 20)\n"
-            "            DXGKRNL_WARN(\"DxgkRender FAIL[flags]: hCtx=0x%X km=%u rb=%u\\n\", pRender->hContext, (UINT)pRender->Flags.RenderKm, (UINT)pRender->Flags.RenderKmReadback);\n"
-            "        return STATUS_INVALID_PARAMETER;\n"
-            "    }\n"
-            "\n"
-            "    Context = DxgkLookupContextByHandle(pRender->hContext, &Adapter, &Device);\n"
-            "    if (Context == NULL)\n"
-            "    {\n"
-            "        if (InterlockedIncrement(&RenderFailLogs) <= 20)\n"
-            "            DXGKRNL_WARN(\"DxgkRender FAIL[ctx-lookup]: hCtx=0x%X\\n\", pRender->hContext);\n"
-            "        return STATUS_INVALID_PARAMETER;\n"
-            "    }"
-        )
-        dms = dms.replace(dm_early_old, dm_early_new, 1)
-
-        dm_va_old = (
-            "    if (Context->VirtualAddressing)\n"
-            "    {\n"
-            "        /* Virtual contexts submit through SubmitCommandVirtual, not here. */\n"
-            "        DxgkDereferenceContext(Context);\n"
-            "        return STATUS_INVALID_PARAMETER;\n"
-            "    }"
-        )
-        assert dm_va_old in dms, "dm_va_old not found"
-        dm_va_new = (
-            "    if (Context->VirtualAddressing)\n"
-            "    {\n"
-            "        if (InterlockedIncrement(&RenderFailLogs) <= 20)\n"
-            "            DXGKRNL_WARN(\"DxgkRender FAIL[virt-ctx]: hCtx=0x%X\\n\", pRender->hContext);\n"
-            "        DxgkDereferenceContext(Context);\n"
-            "        return STATUS_INVALID_PARAMETER;\n"
-            "    }"
-        )
-        dms = dms.replace(dm_va_old, dm_va_new, 1)
-
-        dm_ddi_old = (
-            "        Status = DXGK_CB_FULL(Adapter, DxgkDdiRender)(Context->hMiniportContext != NULL ? Context->hMiniportContext : Device->hMiniportDevice, &RenderArgs);\n"
-            "        DxgkReleaseKmdCall(Adapter);\n"
-            "        Partial = (Status == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER);\n"
-            "        if (!NT_SUCCESS(Status) && !Partial)\n"
-            "            goto Cleanup;\n"
-        )
-        assert dm_ddi_old in dms, "dm_ddi_old not found"
-        dm_ddi_new = (
-            "        FailStage = \"ddi-render\";\n"
-            "        Status = DXGK_CB_FULL(Adapter, DxgkDdiRender)(Context->hMiniportContext != NULL ? Context->hMiniportContext : Device->hMiniportDevice, &RenderArgs);\n"
-            "        DxgkReleaseKmdCall(Adapter);\n"
-            "        Partial = (Status == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER);\n"
-            "        if (!NT_SUCCESS(Status) && !Partial)\n"
-            "            goto Cleanup;\n"
-            "        FailStage = \"post-ddi\";\n"
-        )
-        dms = dms.replace(dm_ddi_old, dm_ddi_new, 1)
-
         dm_poff_old = (
             "            if (AllocationReferences[AllocationIndex] == NULL ||\n"
             "                PatchOut[Index].AllocationOffset >= AllocationReferences[AllocationIndex]->Size)\n"
@@ -358,7 +313,6 @@ jobs:
         dm_poff_new = (
             "            if (AllocationReferences[AllocationIndex] == NULL)\n"
             "            {\n"
-            "                FailStage = \"patch-null\";\n"
             "                Status = STATUS_INVALID_PARAMETER;\n"
             "                goto Cleanup;\n"
             "            }\n"
@@ -370,49 +324,6 @@ jobs:
             "            }"
         )
         dms = dms.replace(dm_poff_old, dm_poff_new, 1)
-
-        dm_sub_old = "RetryTrackedSubmit:\n            Status = VidSchSubmitCommandTracked(Adapter,"
-        assert dm_sub_old in dms, "dm_sub_old not found"
-        dm_sub_new = (
-            "#if defined(_M_AMD64) && (defined(__clang__) || defined(__GNUC__))\n"
-            "            {\n"
-            "                UINT FIdx;\n"
-            "                BOOLEAN FlushedAny = FALSE;\n"
-            "                for (FIdx = 0; FIdx < TrackCount; ++FIdx)\n"
-            "                {\n"
-            "                    PDXGKVMM_ALLOCATION FA = TrackReferences[FIdx];\n"
-            "                    if (FA != NULL && FA->SystemMemory != NULL && FA->Size != 0 && FA->Size <= (16ULL * 1024ULL * 1024ULL))\n"
-            "                    {\n"
-            "                        PUCHAR FPtr = (PUCHAR)FA->SystemMemory;\n"
-            "                        SIZE_T FOff;\n"
-            "                        _SEH2_TRY\n"
-            "                        {\n"
-            "                            for (FOff = 0; FOff < FA->Size; FOff += 64)\n"
-            "                                __asm__ __volatile__(\"clflush (%0)\" : : \"r\"(FPtr + FOff) : \"memory\");\n"
-            "                            __asm__ __volatile__(\"clflush (%0)\" : : \"r\"(FPtr + FA->Size - 1) : \"memory\");\n"
-            "                            FlushedAny = TRUE;\n"
-            "                        }\n"
-            "                        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}\n"
-            "                        _SEH2_END;\n"
-            "                    }\n"
-            "                }\n"
-            "                if (FlushedAny)\n"
-            "                    __asm__ __volatile__(\"mfence\" : : : \"memory\");\n"
-            "            }\n"
-            "#endif\n"
-            "RetryTrackedSubmit:\n            FailStage = \"submit-cmd\";\n            Status = VidSchSubmitCommandTracked(Adapter,"
-        )
-        dms = dms.replace(dm_sub_old, dm_sub_new, 1)
-
-        dm_clean_old = "Cleanup:\n    DxgkpRenderReleaseAllocations(AllocationReferences, OpenBindings, ReferencedCount);"
-        assert dm_clean_old in dms, "dm_clean_old not found"
-        dm_clean_new = (
-            "Cleanup:\n"
-            "    if (!NT_SUCCESS(Status) && InterlockedIncrement(&RenderFailLogs) <= 20)\n"
-            "        DXGKRNL_WARN(\"DxgkRender FAIL[%s]: st=0x%08lX hCtx=0x%X cmd=%u/%u ring=%u alloc=%u/%u patch=%u/%u priv=%u\\n\", FailStage, Status, pRender->hContext, pRender->CommandOffset, pRender->CommandLength, Context->RenderCommandBufferSize, pRender->AllocationCount, Context->RenderAllocationListSize, pRender->PatchLocationCount, Context->RenderPatchLocationListSize, DmaBufferPrivateDataSize);\n"
-            "    DxgkpRenderReleaseAllocations(AllocationReferences, OpenBindings, ReferencedCount);"
-        )
-        dms = dms.replace(dm_clean_old, dm_clean_new, 1)
         open(dm, "w", encoding="utf-8").write(dms)
 
         dk = "drivers/directx/dxgkrnl/d3dkmt.c"
@@ -423,7 +334,7 @@ jobs:
             "#if defined(_M_AMD64) && (defined(__clang__) || defined(__GNUC__))\n"
             "            {\n"
             "                PUCHAR FPtr = (PUCHAR)(UnlockAlloc->CpuAddress != NULL ? UnlockAlloc->CpuAddress : UnlockAlloc->SystemMemory);\n"
-            "                if (FPtr != NULL && UnlockAlloc->Size != 0 && UnlockAlloc->Size <= (64ULL * 1024ULL * 1024ULL))\n"
+            "                if (FPtr != NULL && UnlockAlloc->Size != 0 && UnlockAlloc->Size <= (4ULL * 1024ULL * 1024ULL))\n"
             "                {\n"
             "                    SIZE_T FOff;\n"
             "                    _SEH2_TRY\n"
@@ -452,7 +363,7 @@ jobs:
             "#if defined(_M_AMD64) && (defined(__clang__) || defined(__GNUC__))\n"
             "                    {\n"
             "                        PUCHAR FPtr = (PUCHAR)(UnlockAlloc->CpuAddress != NULL ? UnlockAlloc->CpuAddress : UnlockAlloc->SystemMemory);\n"
-            "                        if (FPtr != NULL && UnlockAlloc->Size != 0 && UnlockAlloc->Size <= (64ULL * 1024ULL * 1024ULL))\n"
+            "                        if (FPtr != NULL && UnlockAlloc->Size != 0 && UnlockAlloc->Size <= (4ULL * 1024ULL * 1024ULL))\n"
             "                        {\n"
             "                            SIZE_T FOff;\n"
             "                            _SEH2_TRY\n"
